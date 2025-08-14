@@ -22,6 +22,12 @@
 #define TA_NO_WRAPPERS
 #include "ta.h"
 
+#if defined(_MSC_VER)
+// Windows SDK breaks C99 by not defining max_align_t
+typedef double max_align_t;
+#endif
+
+
 #if !defined(TA_MEMORY_DEBUGGING)
     #if !defined(NDEBUG)
         #define TA_MEMORY_DEBUGGING 1

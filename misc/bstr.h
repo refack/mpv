@@ -57,10 +57,21 @@ static inline struct bstr bstrdup(void *talloc_ctx, struct bstr str)
 }
 
 #define bstr0_lit(s) {(unsigned char *)(s), sizeof("" s) - 1}
+#if defined(_MSC_VER)
+#define BSTR_BODGE
+#else
+#define BSTR_BODGE (struct bstr)
+#endif
+
+
 
 static inline struct bstr bstr0(const char *s)
 {
-    return (struct bstr){(unsigned char *)s, s ? strlen(s) : 0};
+    const bstr ret = {
+        .start = (unsigned char *)s,
+        .len = s ? strlen(s) : 0
+    };
+    return ret;
 }
 
 int bstrcmp(struct bstr str1, struct bstr str2);
@@ -234,7 +245,8 @@ static inline struct bstr bstr_cut(struct bstr str, int n)
     }
     if (((size_t)n) > str.len)
         n = str.len;
-    return (struct bstr){str.start + n, str.len - n};
+    const bstr ret = {.start = str.start + n, .len = str.len - n};
+    return ret;
 }
 
 static inline bool bstr_startswith(struct bstr str, struct bstr prefix)

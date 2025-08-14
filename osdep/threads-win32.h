@@ -129,9 +129,10 @@ static inline int mp_exec_once(mp_once *once, void (*init_routine)(void))
 
 #define MP_THREAD_VOID unsigned __stdcall
 #define MP_THREAD_RETURN() return 0
+typedef MP_THREAD_VOID mp_thread_function_t(void *);
 
 static inline int mp_thread_create(mp_thread *thread,
-                                   MP_THREAD_VOID (*fun)(void *),
+                                   mp_thread_function_t *fun,
                                    void *__restrict arg)
 {
     *thread = (HANDLE) _beginthreadex(NULL, 0, fun, arg, 0, NULL);

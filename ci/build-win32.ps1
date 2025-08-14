@@ -1,29 +1,47 @@
+# CI build script for mpv on Windows.
+#
+# Fetches AMF headers, sets up custom Meson wraps for deps that need special
+# CMake flags (shaderc, SPIRV-Cross, Vulkan-Loader, libjxl, aom, subrandr),
+# generates wrap-git files for the simpler deps, then runs meson setup.
+#
+# Flags:
+#   -Build   Run the ninja build step after the meson setup.
+
+param(
+    [switch]$Build
+)
+
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $true
 Set-StrictMode -Version Latest
 
-$subprojects = "subprojects"
-if (-not (Test-Path $subprojects)) {
-    New-Item -Path $subprojects -ItemType Directory | Out-Null
+
+# -------- AMF Headers --------
+
+function Initialize-AmfHeaders {
+    $amfVersion = "1.5.0"
+    $amfUrl = "https://github.com/GPUOpen-LibrariesAndSDKs/AMF/releases/download/v$amfVersion/AMF-headers-v$amfVersion.tar.gz"
+    $amfArchive = "AMF-headers-v$amfVersion.tar.gz"
+    $amfLocalPath = "$subprojects/amf-headers"
+    if (-not (Test-Path $amfArchive)) {
+        Invoke-WebRequest -Uri $amfUrl -OutFile $amfArchive
+    }
+    if (-not (Test-Path "$amfLocalPath/AMF")) {
+        New-Item -Path $amfLocalPath -ItemType Directory -Force | Out-Null
+        tar -xzf $amfArchive --strip-components=1 -C $amfLocalPath
+    }
+    return Resolve-Path $amfLocalPath
 }
 
-$amfVersion = "1.5.0"
-$amfUrl = "https://github.com/GPUOpen-LibrariesAndSDKs/AMF/releases/download/v$amfVersion/AMF-headers-v$amfVersion.tar.gz"
-$amfArchive = "AMF-headers-v$amfVersion.tar.gz"
-$amfExtractPath = "$subprojects/amf-headers"
-if (-not (Test-Path $amfArchive)) {
-    Invoke-WebRequest -Uri $amfUrl -OutFile $amfArchive
-}
-if (-not (Test-Path "$amfExtractPath/AMF")) {
-    New-Item -Path $amfExtractPath -ItemType Directory -Force | Out-Null
-    tar -xzf $amfArchive --strip-components=1 -C $amfExtractPath
-}
-$amfExtractPath = Resolve-Path $amfExtractPath
 
-# Wrap shaderc to run git-sync-deps and patch unsupported generator expression
-if (-not (Test-Path "$subprojects/shaderc_cmake")) {
-    git clone https://github.com/google/shaderc --depth 1 $subprojects/shaderc_cmake
-    Set-Content -Path "$subprojects/shaderc_cmake/p.diff" -Value @'
+# -------- shaderc --------
+
+function Initialize-Shaderc {
+    # Wrap shaderc to run git-sync-deps and patch unsupported generator expression
+    # This also allows us to link statically
+    if (-not (Test-Path "$subprojects/shaderc_cmake")) {
+        git clone https://github.com/google/shaderc --depth 1 $subprojects/shaderc_cmake
+        Set-Content -Path "$subprojects/shaderc_cmake/p.diff" -Value @'
 diff --git a/third_party/CMakeLists.txt b/third_party/CMakeLists.txt
 index 9e9d8b1..fecab91 100644
 --- a/third_party/CMakeLists.txt
@@ -42,12 +60,12 @@ index 9e9d8b1..fecab91 100644
      add_subdirectory(${SHADERC_GLSLANG_DIR} glslang)
    endif()
 '@
-    git -C $subprojects/shaderc_cmake apply --ignore-whitespace p.diff
-}
-if (-not (Test-Path "$subprojects/shaderc")) {
-    New-Item -Path "$subprojects/shaderc" -ItemType Directory | Out-Null
-}
-Set-Content -Path "$subprojects/shaderc/meson.build" -Value @"
+        git -C $subprojects/shaderc_cmake apply --ignore-whitespace p.diff
+    }
+    if (-not (Test-Path "$subprojects/shaderc")) {
+        New-Item -Path "$subprojects/shaderc" -ItemType Directory | Out-Null
+    }
+    Set-Content -Path "$subprojects/shaderc/meson.build" -Value @"
 project('shaderc', 'cpp', version: '2024.1')
 
 python = find_program('python3')
@@ -83,13 +101,18 @@ shaderc_dep = declare_dependency(dependencies: [
 ])
 meson.override_dependency('shaderc', shaderc_dep)
 "@
-
-# Manually wrap spirv-cross for CMAKE_MSVC_RUNTIME_LIBRARY option
-# This also allows us to link statically
-if (-not (Test-Path "$subprojects/spirv-cross-c-shared")) {
-    New-Item -Path "$subprojects/spirv-cross-c-shared" -ItemType Directory | Out-Null
 }
-Set-Content -Path "$subprojects/spirv-cross-c-shared/meson.build" -Value @"
+
+
+# -------- SPIRV-Cross --------
+
+function Initialize-SpirvCross {
+    # Manually wrap spirv-cross for CMAKE_MSVC_RUNTIME_LIBRARY option
+    # This also allows us to link statically
+    if (-not (Test-Path "$subprojects/spirv-cross-c-shared")) {
+        New-Item -Path "$subprojects/spirv-cross-c-shared" -ItemType Directory | Out-Null
+    }
+    Set-Content -Path "$subprojects/spirv-cross-c-shared/meson.build" -Value @"
 project('spirv-cross', 'cpp', version: '0.59.0')
 cmake = import('cmake')
 opts = cmake.subproject_options()
@@ -113,12 +136,17 @@ spirv_cross_c_dep = declare_dependency(dependencies: [
 ])
 meson.override_dependency('spirv-cross-c-shared', spirv_cross_c_dep)
 "@
-
-# Manually wrap Vulkan-Loader for UPDATE_DEPS option
-if (-not (Test-Path "$subprojects/vulkan")) {
-    New-Item -Path "$subprojects/vulkan" -ItemType Directory | Out-Null
 }
-Set-Content -Path "$subprojects/vulkan/meson.build" -Value @"
+
+
+# -------- Vulkan Loader --------
+
+function Initialize-VulkanLoader {
+    # Manually wrap Vulkan-Loader for UPDATE_DEPS option
+    if (-not (Test-Path "$subprojects/vulkan")) {
+        New-Item -Path "$subprojects/vulkan" -ItemType Directory | Out-Null
+    }
+    Set-Content -Path "$subprojects/vulkan/meson.build" -Value @"
 project('vulkan', 'cpp', version: '1.3.285')
 cmake = import('cmake')
 opts = cmake.subproject_options()
@@ -131,12 +159,17 @@ vulkan_proj = cmake.subproject('vulkan-loader', options: opts)
 vulkan_dep = vulkan_proj.dependency('vulkan')
 meson.override_dependency('vulkan', vulkan_dep)
 "@
-
-# Manually wrap libjxl for CMAKE_MSVC_RUNTIME_LIBRARY option
-if (-not (Test-Path "$subprojects/libjxl")) {
-    New-Item -Path "$subprojects/libjxl" -ItemType Directory | Out-Null
 }
-Set-Content -Path "$subprojects/libjxl/meson.build" -Value @"
+
+
+# -------- libjxl --------
+
+function Initialize-Libjxl {
+    # Manually wrap libjxl for CMAKE_MSVC_RUNTIME_LIBRARY option
+    if (-not (Test-Path "$subprojects/libjxl")) {
+        New-Item -Path "$subprojects/libjxl" -ItemType Directory | Out-Null
+    }
+    Set-Content -Path "$subprojects/libjxl/meson.build" -Value @"
 project('libjxl', 'cpp', version: '0.12.0')
 cmake = import('cmake')
 opts = cmake.subproject_options()
@@ -159,11 +192,16 @@ meson.override_dependency('libjxl', libjxl_dep)
 libjxl_threads_dep = libjxl_proj.dependency('jxl_threads')
 meson.override_dependency('libjxl_threads', libjxl_threads_dep)
 "@
-
-if (-not (Test-Path "$subprojects/aom")) {
-    New-Item -Path "$subprojects/aom" -ItemType Directory | Out-Null
 }
-Set-Content -Path "$subprojects/aom/meson.build" -Value @"
+
+
+# -------- aom --------
+
+function Initialize-Aom {
+    if (-not (Test-Path "$subprojects/aom")) {
+        New-Item -Path "$subprojects/aom" -ItemType Directory | Out-Null
+    }
+    Set-Content -Path "$subprojects/aom/meson.build" -Value @"
 project('aom', 'cpp', version: '3.13.1')
 cmake = import('cmake')
 opts = cmake.subproject_options()
@@ -176,10 +214,15 @@ aom_proj = cmake.subproject('aom-cmake', options: opts)
 aom_dep = aom_proj.dependency('aom')
 meson.override_dependency('aom', aom_dep)
 "@
+}
 
-if (-not (Test-Path "$subprojects/subrandr")) {
-    git clone https://github.com/afishhh/subrandr --depth 1 $subprojects/subrandr
-    Set-Content -Path "$subprojects/subrandr/meson.build" -Value @"
+
+# -------- subrandr --------
+
+function Initialize-Subrandr {
+    if (-not (Test-Path "$subprojects/subrandr")) {
+        git clone https://github.com/afishhh/subrandr --depth 1 $subprojects/subrandr
+        Set-Content -Path "$subprojects/subrandr/meson.build" -Value @"
 project('subrandr', 'c', version: '1.1.0')
 cargo = find_program('cargo', required: true)
 cc = meson.get_compiler('c')
@@ -227,124 +270,195 @@ dep = declare_dependency(
 )
 meson.override_dependency('subrandr', dep)
 "@
+    }
 }
 
-$projects = @(
-    @{
-        Path = "$subprojects/ffmpeg.wrap"
-        URL = "https://gitlab.freedesktop.org/gstreamer/meson-ports/ffmpeg.git"
-        Revision = "meson-8.1"
-        Provides = @(
-            "dependency_names = libavcodec, libavdevice, libavfilter, libavformat, libavutil, libswresample, libswscale"
-            "program_names = ffmpeg"
-        )
-    },
-    @{
-        Path = "$subprojects/libass.wrap"
-        URL = "https://github.com/libass/libass"
-        Revision = "master"
-    },
-    @{
-        Path = "$subprojects/libplacebo.wrap"
-        URL = "https://code.videolan.org/videolan/libplacebo.git"
-        Revision = "master"
-    },
-    @{
-        Path = "$subprojects/dav1d.wrap"
-        URL = "https://code.videolan.org/videolan/dav1d"
-        Revision = "master"
-        Provides = @(
-            "dav1d = dav1d_dep"
-        )
-    },
-    @{
-        Path = "$subprojects/spirv-cross.wrap"
-        URL = "https://github.com/KhronosGroup/SPIRV-Cross"
-        Revision = "main"
-        Method = "cmake"
-    },
-    @{
-        Path = "$subprojects/vulkan-loader.wrap"
-        URL = "https://github.com/KhronosGroup/Vulkan-Loader"
-        Revision = "main"
-        Method = "cmake"
-    },
-    @{
-        Path = "$subprojects/libjxl-cmake.wrap"
-        URL = "https://github.com/libjxl/libjxl"
-        Revision = "main"
-    },
-    @{
-        Path = "$subprojects/aom-cmake.wrap"
-        URL = "https://aomedia.googlesource.com/aom"
-        Revision = "main"
-    }
-)
 
-foreach ($project in $projects) {
-    $content = @"
+# -------- Wrap-git files --------
+
+function Initialize-WrapGitFiles {
+    $projects = @(
+        #@{
+        #    Path = "$subprojects/ffmpeg.wrap"
+        #    URL = "https://gitlab.freedesktop.org/gstreamer/meson-ports/ffmpeg.git"
+        #    Revision = "meson-8.1"
+        #    Provides = @(
+        #        "dependency_names = libavcodec, libavdevice, libavfilter, libavformat, libavutil, libswresample, libswscale"
+        #        "program_names = ffmpeg"
+        #    )
+        #},
+        @{
+            Path = "$subprojects/libass.wrap"
+            URL = "https://github.com/libass/libass"
+            Revision = "master"
+        },
+        @{
+            Path = "$subprojects/libplacebo.wrap"
+            URL = "https://code.videolan.org/videolan/libplacebo.git"
+            Revision = "master"
+        },
+        @{
+            Path = "$subprojects/dav1d.wrap"
+            URL = "https://code.videolan.org/videolan/dav1d"
+            Revision = "master"
+            Provides = @(
+                "dav1d = dav1d_dep"
+            )
+        },
+        @{
+            Path = "$subprojects/spirv-cross.wrap"
+            URL = "https://github.com/KhronosGroup/SPIRV-Cross"
+            Revision = "main"
+            Method = "cmake"
+        },
+        @{
+            Path = "$subprojects/vulkan-loader.wrap"
+            URL = "https://github.com/KhronosGroup/Vulkan-Loader"
+            Revision = "main"
+            Method = "cmake"
+        },
+        @{
+            Path = "$subprojects/libjxl-cmake.wrap"
+            URL = "https://github.com/libjxl/libjxl"
+            Revision = "main"
+        },
+        @{
+            Path = "$subprojects/aom-cmake.wrap"
+            URL = "https://aomedia.googlesource.com/aom"
+            Revision = "main"
+        }
+    )
+
+    foreach ($project in $projects) {
+        $content = @"
 [wrap-git]
 url = $($project.URL)
 revision = $($project.Revision)
 depth = 1
 clone-recursive = true
 "@
-    if ($project.ContainsKey('Method')) {
-        $content += "`nmethod = $($project.Method)"
+        if ($project.ContainsKey('Method')) {
+            $content += "`nmethod = $($project.Method)"
+        }
+        if ($project.ContainsKey('Provides')) {
+            $provide = "[provide]`n$($project.Provides -join "`n")"
+            $content += "`n$provide"
+        }
+        Set-Content -Path $project.Path -Value $content
     }
-    if ($project.ContainsKey('Provides')) {
-        $provide = "[provide]`n$($project.Provides -join "`n")"
-        $content += "`n$provide"
-    }
-    Set-Content -Path $project.Path -Value $content
 }
 
-meson setup build `
-    --wrap-mode=forcefallback `
-    -Ddefault_library=static `
-    -Dc_args="-I$amfExtractPath" `
-    -Dlibmpv=false `
-    -Dtests=true `
-    -Dgpl=true `
-    -Dffmpeg:gpl=enabled `
-    -Dffmpeg:tests=enabled `
-    -Dffmpeg:programs=enabled `
-    -Dffmpeg:sdl2=disabled `
-    -Dffmpeg:vulkan=auto `
-    -Dffmpeg:libdav1d=enabled `
-    -Dffmpeg:libjxl=enabled `
-    -Dffmpeg:libaom=enabled `
-    -Dharfbuzz:freetype=enabled `
-    -Dlcms2:fastfloat=true `
-    -Dlcms2:jpeg=disabled `
-    -Dlcms2:tiff=disabled `
-    -Dlibass:test=enabled `
-    -Dlibjpeg-turbo:tests=disabled `
-    -Dlibusb:tests=false `
-    -Dlibusb:examples=false `
-    -Dlibplacebo:demos=false `
-    -Dlibplacebo:lcms=enabled `
-    -Dlibplacebo:shaderc=enabled `
-    -Dlibplacebo:tests=false `
-    -Dlibplacebo:vulkan=enabled `
-    -Dlibplacebo:d3d11=enabled `
+
+# -------- ffmpeg (pre-built) --------
+
+function Initialize-Ffmpeg {
+    $ffmpegSrc   = "E:/3party/ffmpeg"
+    $ffmpegBuild = "E:/3party/ffmpeg/build-cmake"
+
+    if (-not (Test-Path "$subprojects/ffmpeg")) {
+        New-Item -Path "$subprojects/ffmpeg" -ItemType Directory | Out-Null
+    }
+    Set-Content -Path "$subprojects/ffmpeg/meson.build" -Value @"
+project('ffmpeg', 'c', version: '7.1')
+
+cc = meson.get_compiler('c')
+_inc   = include_directories('$ffmpegSrc')
+_build = '$ffmpegBuild'
+
+_avutil     = cc.find_library('avutil',     dirs: [_build / 'libavutil'],     required: true)
+_swresample = cc.find_library('swresample', dirs: [_build / 'libswresample'], required: true)
+_swscale    = cc.find_library('swscale',    dirs: [_build / 'libswscale'],    required: true)
+_avcodec    = cc.find_library('avcodec',    dirs: [_build / 'libavcodec'],    required: true)
+_avformat   = cc.find_library('avformat',   dirs: [_build / 'libavformat'],   required: true)
+_avfilter   = cc.find_library('avfilter',   dirs: [_build / 'libavfilter'],   required: true)
+_avdevice   = cc.find_library('avdevice',   dirs: [_build / 'libavdevice'],   required: true)
+
+meson.override_dependency('libavutil',     declare_dependency(dependencies: _avutil,     include_directories: _inc))
+meson.override_dependency('libswresample', declare_dependency(dependencies: _swresample, include_directories: _inc))
+meson.override_dependency('libswscale',    declare_dependency(dependencies: _swscale,    include_directories: _inc))
+meson.override_dependency('libavcodec',    declare_dependency(dependencies: _avcodec,    include_directories: _inc))
+meson.override_dependency('libavformat',   declare_dependency(dependencies: _avformat,   include_directories: _inc))
+meson.override_dependency('libavfilter',   declare_dependency(dependencies: _avfilter,   include_directories: _inc))
+meson.override_dependency('libavdevice',   declare_dependency(dependencies: _avdevice,   include_directories: _inc))
+"@
+}
+
+
+# -------- Configure --------
+
+function Invoke-MesonSetup {
+    param([string]$AmfExtractPath)
+
+    meson setup build `
+        --wrap-mode=forcefallback `
+        -Ddefault_library=static `
+        -Dc_args="-I$AmfExtractPath" `
+        -Dlibmpv=false `
+        -Dtests=true `
+        -Dgpl=true `
+        -Dharfbuzz:freetype=enabled `
+        -Dlcms2:fastfloat=true `
+        -Dlcms2:jpeg=disabled `
+        -Dlcms2:tiff=disabled `
+        -Dlibass:test=enabled `
+        -Dlibjpeg-turbo:tests=disabled `
+        -Dlibusb:tests=false `
+        -Dlibusb:examples=false `
+        -Dlibplacebo:demos=false `
+        -Dlibplacebo:lcms=enabled `
+        -Dlibplacebo:shaderc=enabled `
+        -Dlibplacebo:tests=false `
+        -Dlibplacebo:vulkan=enabled `
+        -Dlibplacebo:d3d11=enabled `
     -Dlibpsl:tests=false `
-    -Dxxhash:inline-all=true `
-    -Dxxhash:cli=false `
-    -Dluajit:amalgam=true `
-    -Damf=enabled `
-    -Dd3d11=enabled `
-    -Dsubrandr=enabled `
-    -Dvulkan=enabled `
-    -Djavascript=enabled `
-    -Dwin32-smtc=enabled `
-    -Dlua=luajit `
-    -Ddrm=disabled `
-    -Dlibarchive=disabled `
-    -Drubberband=disabled `
-    -Dwayland=disabled `
-    -Dx11=disabled
-ninja -C build mpv.exe mpv.com
-cp ./build/subprojects/vulkan-loader/vulkan.dll ./build/vulkan-1.dll
-cp ./etc/mpv-*.bat ./build
-./build/mpv.com -v --no-config
+        -Dxxhash:inline-all=true `
+        -Dxxhash:cli=false `
+        -Dluajit:amalgam=true `
+        -Damf=enabled `
+        -Dd3d11=enabled `
+        -Dsubrandr=enabled `
+        -Dvulkan=enabled `
+        -Djavascript=enabled `
+        -Dwin32-smtc=enabled `
+        -Dlua=luajit `
+        -Ddrm=disabled `
+        -Dlibarchive=disabled `
+        -Drubberband=disabled `
+        -Dwayland=disabled `
+        -Dx11=disabled `
+        -Dc_launcher=sccache `
+        -Dcpp_launcher=sccache
+}
+
+
+# -------- Build --------
+
+function Invoke-NinjaBuild {
+    ninja -C build mpv.exe mpv.com
+    cp ./build/subprojects/vulkan-loader/vulkan.dll ./build/vulkan-1.dll
+    cp ./etc/mpv-*.bat ./build
+    ./build/mpv.com -v --no-config
+}
+
+
+# --- main ---
+
+$subprojects = "subprojects"
+if (-not (Test-Path $subprojects)) {
+    New-Item -Path $subprojects -ItemType Directory | Out-Null
+}
+
+$amfExtractPath = Initialize-AmfHeaders
+Initialize-Shaderc
+Initialize-SpirvCross
+Initialize-VulkanLoader
+Initialize-Libjxl
+Initialize-Aom
+Initialize-Subrandr
+Initialize-WrapGitFiles
+Initialize-Ffmpeg
+Invoke-MesonSetup -AmfExtractPath $amfExtractPath
+
+if ($Build) {
+    Invoke-NinjaBuild
+}

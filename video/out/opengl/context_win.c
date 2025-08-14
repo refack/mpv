@@ -37,6 +37,10 @@
 #define WGL_CONTEXT_CORE_PROFILE_BIT_ARB   0x00000001
 #endif
 
+#if defined(_MSC_VER) && !defined(__thread)
+#define __thread __declspec(thread)
+#endif
+
 struct wingl_opts {
     int wingl_dwm_flush;
 };
