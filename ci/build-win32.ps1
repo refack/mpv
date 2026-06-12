@@ -231,7 +231,6 @@ subrandr_build = custom_target(
   output: 'subrandr.stamp',
   command: [
     cargo,
-    '-Z', 'unstable-options',
     '-C', '@CURRENT_SOURCE_DIR@',
     'xtask', 'install',
     '--prefix=' + meson.current_build_dir(),
@@ -311,12 +310,12 @@ function Initialize-WrapGitFiles {
             Revision = "main"
             Method = "cmake"
         },
-        @{
-            Path = "$subprojects/vulkan-loader.wrap"
-            URL = "https://github.com/KhronosGroup/Vulkan-Loader"
-            Revision = "main"
-            Method = "cmake"
-        },
+#        @{
+#            Path = "$subprojects/vulkan-loader.wrap"
+#            URL = "https://github.com/KhronosGroup/Vulkan-Loader"
+#            Revision = "main"
+#            Method = "cmake"
+#        },
         @{
             Path = "$subprojects/libjxl-cmake.wrap"
             URL = "https://github.com/libjxl/libjxl"
@@ -427,7 +426,8 @@ function Invoke-MesonSetup {
         -Dwayland=disabled `
         -Dx11=disabled `
         -Dc_launcher=sccache `
-        -Dcpp_launcher=sccache
+        -Dcpp_launcher=sccache `
+        -Db_vscrt=mt
 }
 
 
